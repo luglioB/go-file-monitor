@@ -1,0 +1,15 @@
+# Binaries
+/bin/
+/build/
+
+# Go
+*.exe
+*.out
+*.test
+
+# Env
+.env
+
+# IDE
+.vscode/
+.idea/
