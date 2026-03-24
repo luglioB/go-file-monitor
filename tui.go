@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/bubbles/table"
+	etTable "github.com/evertras/bubble-table/table"
 )
 
 type viewMode int
@@ -21,58 +22,58 @@ const (
 type RawRecord map[string]interface{}
 
 type rawDataTable struct {
-	table   table.Model
+	table   etTable.Model
 	records []RawRecord
 	keys    []string
 }
 
 type model struct {
-	files []FileRecord
+	files     []FileRecord
 	providers []Provider
 	activeTab int
-	table table.Model
+	table     table.Model
 	page, pageSize, total int
-	loading bool
-	err error
+	loading  bool
+	err      error
 	queryDur time.Duration
-	mode viewMode
+	mode     viewMode
 
-	selectedFileID int64
+	selectedFileID   int64
 	selectedFileDate time.Time
-	rawDataTable rawDataTable
+	rawDataTable     rawDataTable
 	rawPage, rawPageSize, rawTotal int
 }
 
 type filesMsg struct {
-	files []FileRecord
-	total int
+	files    []FileRecord
+	total    int
 	duration time.Duration
-	err error
+	err      error
 }
 
 type providersMsg struct {
 	providers []Provider
-	err error
+	err       error
 }
 
 type rawDataMsg struct {
-	rows []string
-	total int
-	err error
+	rows     []string
+	total    int
+	err      error
 	duration time.Duration
 }
 
 func initialModel() model {
 	return model{
-		files: []FileRecord{},
-		providers: []Provider{},
-		activeTab: 0,
-		page: 0,
-		pageSize: 10,
-		rawPage: 0,
+		files:      []FileRecord{},
+		providers:  []Provider{},
+		activeTab:  0,
+		page:       0,
+		pageSize:   10,
+		rawPage:    0,
 		rawPageSize: 20,
-		loading: true,
-		mode: viewFiles,
+		loading:    true,
+		mode:       viewFiles,
 	}
 }
 
@@ -109,10 +110,10 @@ func loadFilesCmd(provider string, page int, pageSize int) tea.Cmd {
 		offset := page * pageSize
 		files, total, err := fetchFiles(conn, provider, pageSize, offset)
 		return filesMsg{
-			files: files,
-			total: total,
+			files:    files,
+			total:    total,
 			duration: time.Since(start),
-			err: err,
+			err:      err,
 		}
 	}
 }
@@ -125,13 +126,12 @@ func loadRawDataCmd(fileID int64, asOfDate time.Time, page int, pageSize int) te
 			return rawDataMsg{err: err}
 		}
 		defer conn.Close(context.Background())
-
 		offset := page * pageSize
 		rows, total, err := fetchRawData(conn, fileID, asOfDate, pageSize, offset)
 		return rawDataMsg{
-			rows: rows,
-			total: total,
-			err: err,
+			rows:     rows,
+			total:    total,
+			err:      err,
 			duration: time.Since(start),
 		}
 	}
@@ -175,35 +175,36 @@ func (m *model) updateRawDataTable(rows []string) {
 			keysMap[k] = struct{}{}
 		}
 	}
+
 	keys := make([]string, 0, len(keysMap))
 	for k := range keysMap {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	tableRows := []table.Row{}
+
+	columns := []etTable.Column{}
+	for _, k := range keys {
+		columns = append(columns, etTable.NewColumn(k, k, 15))
+	}
+
+	tableRows := []etTable.Row{}
 	for _, rec := range records {
-		row := table.Row{}
+		rowData := etTable.RowData{}
 		for _, k := range keys {
 			if val, ok := rec[k]; ok {
-				row = append(row, fmt.Sprintf("%v", val))
+				rowData[k] = fmt.Sprintf("%v", val)
 			} else {
-				row = append(row, "-")
+				rowData[k] = "-"
 			}
 		}
-		tableRows = append(tableRows, row)
+		tableRows = append(tableRows, etTable.NewRow(rowData))
 	}
-	columns := []table.Column{}
-	for _, k := range keys {
-		columns = append(columns, table.Column{Title: k, Width: 15})
-	}
+
 	m.rawDataTable = rawDataTable{
-		table: table.New(
-			table.WithColumns(columns),
-			table.WithRows(tableRows),
-			table.WithFocused(true),
-		),
+		table: etTable.New(columns).
+			WithRows(tableRows),
 		records: records,
-		keys: keys,
+		keys:    keys,
 	}
 }
 
@@ -241,19 +242,43 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				return m, loadRawDataCmd(m.selectedFileID, m.selectedFileDate, m.rawPage, m.rawPageSize)
 			}
-		case "left":
-			if m.mode == viewFiles && m.activeTab > 0 {
-				m.activeTab--
-				m.page = 0
-				m.loading = true
-				return m, m.reload()
+		case "left", "right":
+			if m.mode == viewFiles {
+				if msg.String() == "left" && m.activeTab > 0 {
+					m.activeTab--
+					m.page = 0
+					m.loading = true
+					return m, m.reload()
+				}
+				if msg.String() == "right" && m.activeTab < len(m.providers)-1 {
+					m.activeTab++
+					m.page = 0
+					m.loading = true
+					return m, m.reload()
+				}
 			}
-		case "right":
-			if m.mode == viewFiles && m.activeTab < len(m.providers)-1 {
-				m.activeTab++
-				m.page = 0
-				m.loading = true
-				return m, m.reload()
+		case "shift+left", "shift+right", "up", "down":
+			var cmd tea.Cmd
+			if m.mode == viewFiles {
+				m.table, cmd = m.table.Update(msg)
+			}
+			return m, cmd
+		case "enter":
+			if m.mode == viewFiles {
+				idx := m.table.Cursor()
+				if idx >= 0 && idx < len(m.files) {
+					m.selectedFileID = m.files[idx].ID
+					m.selectedFileDate = m.files[idx].AsOfDate
+					m.mode = viewRawData
+					m.rawPage = 0
+					m.loading = true
+					return m, loadRawDataCmd(m.selectedFileID, m.selectedFileDate, 0, m.rawPageSize)
+				}
+			}
+		case "esc":
+			if m.mode == viewRawData {
+				m.mode = viewFiles
+				return m, nil
 			}
 		case "p":
 			if m.mode == viewFiles && m.page > 0 {
@@ -276,23 +301,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.rawPage++
 				m.loading = true
 				return m, loadRawDataCmd(m.selectedFileID, m.selectedFileDate, m.rawPage, m.rawPageSize)
-			}
-		case "enter":
-			if m.mode == viewFiles {
-				idx := m.table.Cursor()
-				if idx >= 0 && idx < len(m.files) {
-					m.selectedFileID = m.files[idx].ID
-					m.selectedFileDate = m.files[idx].AsOfDate
-					m.mode = viewRawData
-					m.rawPage = 0
-					m.loading = true
-					return m, loadRawDataCmd(m.selectedFileID, m.selectedFileDate, 0, m.rawPageSize)
-				}
-			}
-		case "esc":
-			if m.mode == viewRawData {
-				m.mode = viewFiles
-				return m, nil
 			}
 		}
 	}
@@ -325,7 +333,7 @@ func (m model) View() string {
 	if m.mode == viewRawData {
 		totalPages := (m.rawTotal + m.rawPageSize - 1) / m.rawPageSize
 		info := fmt.Sprintf("\nPage %d/%d | Total: %d\n", m.rawPage+1, totalPages, m.rawTotal)
-		return header + m.rawDataTable.table.View() + info + "\n\nesc back • n/p page • ↑/↓ navigate"
+		return header + m.rawDataTable.table.View() + info + "\n\nesc back • n/p page • ↑/↓ navigate • shift+←/→ scroll"
 	}
 	tabLine := ""
 	for i, p := range m.providers {
