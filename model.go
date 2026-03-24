@@ -12,3 +12,8 @@ type FileRecord struct {
     NumColumns   int
     FileModified time.Time
 }
+
+type Provider struct {
+	Code        string
+	DisplayName string
+}

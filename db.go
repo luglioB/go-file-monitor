@@ -3,7 +3,6 @@ package main
 import (
     "context"
     "os"
-
     "github.com/jackc/pgx/v5"
 )
 
@@ -11,7 +10,47 @@ func connectDB() (*pgx.Conn, error) {
     return pgx.Connect(context.Background(), os.Getenv("DATABASE_URL"))
 }
 
-func fetchFiles(conn *pgx.Conn) ([]FileRecord, error) {
+func fetchProviders(conn *pgx.Conn) ([]Provider, error) {
+	rows, err := conn.Query(context.Background(), `
+		SELECT code, display_name
+		FROM data_providers
+		WHERE active = true
+		ORDER BY display_name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	providers := []Provider{
+		{Code: "", DisplayName: "ALL"},
+	}
+
+	for rows.Next() {
+		var p Provider
+		if err := rows.Scan(&p.Code, &p.DisplayName); err != nil {
+			return nil, err
+		}
+		providers = append(providers, p)
+	}
+
+	return providers, nil
+}
+
+func fetchFiles(conn *pgx.Conn, provider string, limit int, offset int) ([]FileRecord, int, error) {
+
+    var total int
+    err := conn.QueryRow(context.Background(), `
+        SELECT COUNT(*)
+        FROM raw_data_file_index rdfi
+        JOIN data_providers dp ON dp.id = rdfi.provider_id
+        WHERE dp.code = $1
+    `, provider).Scan(&total)
+
+    if err != nil {
+        return nil, 0, err
+    }
+
     rows, err := conn.Query(context.Background(), `
         SELECT 
             dp.display_name,
@@ -24,11 +63,13 @@ func fetchFiles(conn *pgx.Conn) ([]FileRecord, error) {
             rdfi.file_last_modified_at
         FROM raw_data_file_index rdfi
         JOIN data_providers dp ON dp.id = rdfi.provider_id
+        WHERE ($1 = '' OR dp.code = $1)
         ORDER BY rdfi.as_of_date DESC, rdfi.as_of_time DESC
-        LIMIT 50
-    `)
+        LIMIT $2 OFFSET $3
+    `, provider, limit, offset)
+
     if err != nil {
-        return nil, err
+        return nil, 0, err
     }
     defer rows.Close()
 
@@ -36,7 +77,6 @@ func fetchFiles(conn *pgx.Conn) ([]FileRecord, error) {
 
     for rows.Next() {
         var r FileRecord
-
         err := rows.Scan(
             &r.ProviderName,
             &r.ProviderCode,
@@ -48,11 +88,10 @@ func fetchFiles(conn *pgx.Conn) ([]FileRecord, error) {
             &r.FileModified,
         )
         if err != nil {
-            return nil, err
+            return nil, 0, err
         }
-
         results = append(results, r)
     }
 
-    return results, nil
+    return results, total, nil
 }

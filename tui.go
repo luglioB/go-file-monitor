@@ -10,134 +10,95 @@ import (
 )
 
 type model struct {
-	files        []FileRecord
-	providers    []string // lista dei provider_code disponibili
-	activeTab    int      // indice del provider selezionato
-	loading      bool
-	err          error
-	queryDur     time.Duration
-	table        table.Model
+	files []FileRecord
+
+	providers []Provider
+	activeTab int
+
+	table table.Model
+
+	page     int
+	pageSize int
+	total    int
+
+	loading  bool
+	err      error
+	queryDur time.Duration
 }
 
-// messaggio per dati caricati
 type filesMsg struct {
 	files    []FileRecord
+	total    int
 	duration time.Duration
 	err      error
 }
 
-// inizializza model
+type providersMsg struct {
+	providers []Provider
+	err       error
+}
+
 func initialModel() model {
 	return model{
-		files:    []FileRecord{},
-		providers: []string{},
+		files:     []FileRecord{},
+		providers: []Provider{},
 		activeTab: 0,
-		loading:  true,
+		page:      0,
+		pageSize:  10,
+		loading:   true,
 	}
 }
 
 func (m model) Init() tea.Cmd {
-	return loadFilesCmd
+	return tea.Batch(
+		loadProvidersCmd(),
+		loadFilesCmd("", 0, m.pageSize),
+	)
 }
 
-// comando per caricare files
-func loadFilesCmd() tea.Msg {
-	start := time.Now()
-
-	conn, err := connectDB()
-	if err != nil {
-		return filesMsg{err: err}
-	}
-	defer conn.Close(context.Background())
-
-	files, err := fetchFiles(conn)
-	duration := time.Since(start)
-
-	return filesMsg{
-		files:    files,
-		duration: duration,
-		err:      err,
-	}
-}
-
-// helper
-func formatTimePtr(t *time.Time) string {
-	if t == nil {
-		return "-"
-	}
-	return t.Format("15:04:05")
-}
-
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max-3] + "..."
-}
-
-// Update
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-
-	case filesMsg:
-		m.loading = false
-		m.err = msg.err
-		m.files = msg.files
-		m.queryDur = msg.duration
-
-		// costruire lista provider unica
-		providerMap := map[string]struct{}{}
-		for _, f := range m.files {
-			providerMap[f.ProviderCode] = struct{}{}
+func loadProvidersCmd() tea.Cmd {
+	return func() tea.Msg {
+		conn, err := connectDB()
+		if err != nil {
+			return providersMsg{err: err}
 		}
-		m.providers = []string{}
-		for p := range providerMap {
-			m.providers = append(m.providers, p)
+		defer conn.Close(context.Background())
+
+		providers, err := fetchProviders(conn)
+		if err != nil {
+			return providersMsg{err: err}
 		}
 
-		// inizializzare tabella
-		m.updateTable()
-		return m, nil
-
-	case tea.KeyMsg:
-		switch msg.String() {
-
-		case "q":
-			return m, tea.Quit
-		case "r":
-			m.loading = true
-			return m, loadFilesCmd
-		case "left":
-			if m.activeTab > 0 {
-				m.activeTab--
-				m.updateTable()
-			}
-		case "right":
-			if m.activeTab < len(m.providers)-1 {
-				m.activeTab++
-				m.updateTable()
-			}
-		case "down":
-			m.table.MoveDown(1)
-		case "up":
-			m.table.MoveUp(1)
-		}
+		return providersMsg{providers: providers}
 	}
-
-	var cmd tea.Cmd
-	m.table, cmd = m.table.Update(msg)
-	return m, cmd
 }
 
-// funzione per aggiornare la tabella filtrando per provider
+func loadFilesCmd(provider string, page int, pageSize int) tea.Cmd {
+	return func() tea.Msg {
+		start := time.Now()
+
+		conn, err := connectDB()
+		if err != nil {
+			return filesMsg{err: err}
+		}
+		defer conn.Close(context.Background())
+
+		offset := page * pageSize
+
+		files, total, err := fetchFiles(conn, provider, pageSize, offset)
+
+		return filesMsg{
+			files:    files,
+			total:    total,
+			duration: time.Since(start),
+			err:      err,
+		}
+	}
+}
+
 func (m *model) updateTable() {
-	if len(m.providers) == 0 {
-		return
-	}
-	activeProvider := m.providers[m.activeTab]
-
 	columns := []table.Column{
-		{Title: "File", Width: 25},
+		{Title: "File", Width: 80},
 		{Title: "Date", Width: 10},
 		{Title: "Time", Width: 8},
 		{Title: "Rows", Width: 6},
@@ -147,11 +108,8 @@ func (m *model) updateTable() {
 
 	rows := []table.Row{}
 	for _, f := range m.files {
-		if f.ProviderCode != activeProvider {
-			continue
-		}
 		rows = append(rows, table.Row{
-			truncate(f.FileName, 25),
+			truncate(f.FileName, 80),
 			f.AsOfDate.Format("2006-01-02"),
 			formatTimePtr(f.AsOfTime),
 			fmt.Sprintf("%d", f.NumRows),
@@ -167,29 +125,137 @@ func (m *model) updateTable() {
 	)
 }
 
-// View
-func (m model) View() string {
-	header := "📁 Files Monitor"
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
 
-	if m.loading {
-		return header + "\n\nLoading..."
-	}
+	case providersMsg:
+		if msg.err != nil {
+			m.err = msg.err
+			return m, nil
+		}
+		m.providers = msg.providers
+		return m, nil
 
-	if m.err != nil {
-		return header + fmt.Sprintf("\n\nError: %v", m.err)
-	}
+	case filesMsg:
+		m.loading = false
+		m.err = msg.err
+		m.files = msg.files
+		m.total = msg.total
+		m.queryDur = msg.duration
+		m.updateTable()
+		return m, nil
 
-	// tab superiore
-	tabLine := ""
-	for i, p := range m.providers {
-		if i == m.activeTab {
-			tabLine += fmt.Sprintf("[ %s ] ", p)
-		} else {
-			tabLine += fmt.Sprintf("  %s   ", p)
+	case tea.KeyMsg:
+		switch msg.String() {
+
+		case "q":
+			return m, tea.Quit
+
+		case "r":
+			m.loading = true
+			return m, m.reload()
+
+		case "left":
+			if m.activeTab > 0 {
+				m.activeTab--
+				m.page = 0
+				m.loading = true
+				return m, m.reload()
+			}
+
+		case "right":
+			if m.activeTab < len(m.providers)-1 {
+				m.activeTab++
+				m.page = 0
+				m.loading = true
+				return m, m.reload()
+			}
+
+		case "p":
+			if m.page > 0 {
+				m.page--
+				m.loading = true
+				return m, m.reload()
+			}
+
+		case "n":
+			if (m.page+1)*m.pageSize < m.total {
+				m.page++
+				m.loading = true
+				return m, m.reload()
+			}
+
+		case "up":
+			m.table.MoveUp(1)
+
+		case "down":
+			m.table.MoveDown(1)
 		}
 	}
 
-	info := fmt.Sprintf("\nQuery: %v | Total Rows: %d | Active Provider: %s\n\n", m.queryDur, len(m.files), m.providers[m.activeTab])
+	var cmd tea.Cmd
+	m.table, cmd = m.table.Update(msg)
+	return m, cmd
+}
 
-	return header + "\n" + tabLine + info + m.table.View() + "\n\n←/→ switch tab • ↑/↓ navigate • r refresh • q quit"
+func (m model) reload() tea.Cmd {
+	provider := ""
+	if len(m.providers) > 0 {
+		provider = m.providers[m.activeTab].Code
+	}
+	return loadFilesCmd(provider, m.page, m.pageSize)
+}
+
+func (m model) View() string {
+	header := "📁 Files Monitor\n"
+
+	if m.loading {
+		return header + "\nLoading..."
+	}
+
+	if m.err != nil {
+		return header + fmt.Sprintf("\nError: %v", m.err)
+	}
+
+	tabLine := ""
+	for i, p := range m.providers {
+		if i == m.activeTab {
+			tabLine += fmt.Sprintf("[ %s ] ", p.DisplayName)
+		} else {
+			tabLine += fmt.Sprintf("  %s   ", p.DisplayName)
+		}
+	}
+
+	totalPages := 1
+	if m.total > 0 {
+		totalPages = (m.total + m.pageSize - 1) / m.pageSize
+	}
+
+	info := fmt.Sprintf(
+		"\nQuery: %v | Page %d/%d | Total: %d\n\n",
+		m.queryDur,
+		m.page+1,
+		totalPages,
+		m.total,
+	)
+
+	return header +
+		tabLine +
+		info +
+		m.table.View() +
+		"\n\n←/→ tab • n/p page • ↑/↓ navigate • r refresh • q quit"
+}
+
+func formatTimePtr(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.Format("15:04:05")
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max-3] + "..."
 }
