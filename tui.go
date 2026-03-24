@@ -139,7 +139,7 @@ func loadRawDataCmd(fileID int64, asOfDate time.Time, page int, pageSize int) te
 
 func (m *model) updateTable() {
 	columns := []table.Column{
-		{Title: "File", Width: 100},
+		{Title: "File", Width: 25},
 		{Title: "Date", Width: 10},
 		{Title: "Time", Width: 8},
 		{Title: "Rows", Width: 6},
@@ -149,7 +149,7 @@ func (m *model) updateTable() {
 	rows := []table.Row{}
 	for _, f := range m.files {
 		rows = append(rows, table.Row{
-			truncate(f.FileName, 100),
+			truncate(f.FileName, 25),
 			f.AsOfDate.Format("2006-01-02"),
 			formatTimePtr(f.AsOfTime),
 			fmt.Sprintf("%d", f.NumRows),

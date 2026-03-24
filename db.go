@@ -3,6 +3,7 @@ package main
 import (
     "context"
     "os"
+    "encoding/json"
     "time"
     "github.com/jackc/pgx/v5"
 )
@@ -131,4 +132,43 @@ func fetchRawData(conn *pgx.Conn, fileID int64, asOfDate time.Time, limit int, o
         results = append(results, r)
     }
     return results, total, nil
+}
+
+func fetchRawDataMap(conn *pgx.Conn, fileID int64, asOfDate time.Time, limit, offset int) ([]map[string]interface{}, int, error) {
+	var total int
+	err := conn.QueryRow(context.Background(), `
+		SELECT COUNT(*)
+		FROM raw_data
+		WHERE file_id = $1 AND as_of_date = $2
+	`, fileID, asOfDate).Scan(&total)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	rows, err := conn.Query(context.Background(), `
+		SELECT record::text
+		FROM raw_data
+		WHERE file_id = $1 AND as_of_date = $2
+		ORDER BY id
+		LIMIT $3 OFFSET $4
+	`, fileID, asOfDate, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var results []map[string]interface{}
+	for rows.Next() {
+		var recText string
+		if err := rows.Scan(&recText); err != nil {
+			return nil, 0, err
+		}
+		var m map[string]interface{}
+		if err := json.Unmarshal([]byte(recText), &m); err != nil {
+			return nil, 0, err
+		}
+		results = append(results, m)
+	}
+
+	return results, total, nil
 }
