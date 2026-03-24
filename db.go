@@ -3,6 +3,7 @@ package main
 import (
     "context"
     "os"
+    "time"
     "github.com/jackc/pgx/v5"
 )
 
@@ -53,6 +54,7 @@ func fetchFiles(conn *pgx.Conn, provider string, limit int, offset int) ([]FileR
 
     rows, err := conn.Query(context.Background(), `
         SELECT 
+            rdfi.id,
             dp.display_name,
             dp.code,
             rdfi.file_name,
@@ -78,6 +80,7 @@ func fetchFiles(conn *pgx.Conn, provider string, limit int, offset int) ([]FileR
     for rows.Next() {
         var r FileRecord
         err := rows.Scan(
+            &r.ID,
             &r.ProviderName,
             &r.ProviderCode,
             &r.FileName,
@@ -93,5 +96,39 @@ func fetchFiles(conn *pgx.Conn, provider string, limit int, offset int) ([]FileR
         results = append(results, r)
     }
 
+    return results, total, nil
+}
+
+func fetchRawData(conn *pgx.Conn, fileID int64, asOfDate time.Time, limit int, offset int) ([]string, int, error) {
+    var total int
+    err := conn.QueryRow(context.Background(), `
+        SELECT COUNT(*)
+        FROM raw_data
+        WHERE file_id = $1 AND as_of_date = $2
+    `, fileID, asOfDate).Scan(&total)
+    if err != nil {
+        return nil, 0, err
+    }
+
+    rows, err := conn.Query(context.Background(), `
+        SELECT record::text
+        FROM raw_data
+        WHERE file_id = $1 AND as_of_date = $2
+        ORDER BY id
+        LIMIT $3 OFFSET $4
+    `, fileID, asOfDate, limit, offset)
+    if err != nil {
+        return nil, 0, err
+    }
+    defer rows.Close()
+
+    var results []string
+    for rows.Next() {
+        var r string
+        if err := rows.Scan(&r); err != nil {
+            return nil, 0, err
+        }
+        results = append(results, r)
+    }
     return results, total, nil
 }

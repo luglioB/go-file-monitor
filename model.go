@@ -3,6 +3,7 @@ package main
 import "time"
 
 type FileRecord struct {
+    ID           int64
     ProviderName string
     ProviderCode string
     FileName     string
